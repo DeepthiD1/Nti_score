@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Neighborhood Trend Index / Deal Score</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+  <div class="container">
+    <h1>Neighborhood Trend Index / Deal Score</h1>
+
+    <div class="controls">
+      <label for="regionDropdown" class="label">Select Neighborhood:</label>
+      <select id="regionDropdown" class="dropdown"></select>
+      <button id="getScores">Get Scores</button>
+    </div>
+
+    <div id="spinner" class="spinner hidden"></div>
+
+    <div class="results">
+      <div class="result-box">
+        <h2>NTI</h2>
+        <p id="ntiScore">-</p>
+        <p id="ntiBucket"></p>
+        <div class="score-description">
+          Neighborhood Trend Index (NTI) shows how “hot” or “cold” a neighborhood is based on activity and growth trends.
+          <ul>
+            <li>Hot 🔥 : High activity, strong growth, and good investment potential.</li>
+            <li>Cold ❄️ : Low activity, declining trends, or limited investment potential.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="result-box">
+        <h2>Deal Score</h2>
+        <p id="dealScore">-</p>
+        <div class="score-description">
+          Deal Score: Represents how attractive a property/deal is.
+          Score ranges from 1 (least attractive) to 5 (most attractive)
+          <ul>
+            <li>1–2 🔴 : Low attractiveness.</li>
+            <li>3 🟡 : Moderate attractiveness.</li>
+            <li>4–5 🟢 : High attractiveness.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <div class="neighborhood-info" id="neighborhoodInfo">
+      <h2>Neighborhood Info</h2>
+      <p id="neighborhoodDescription">Select a neighborhood to see details.</p>
+    </div>
+
+    <div>
+      <h2>Similar Homes</h2>
+      <div class="similar-homes-tabs" id="similarHomes"></div>
+    </div>
+
+    <div class="chart-section">
+      <h2>NTI Trend Over Time</h2>
+      <canvas id="ntiChart" width="400" height="200"></canvas>
+    </div>
+  </div>
+
+  <script>
+    const regionDropdown = document.getElementById('regionDropdown');
+    const ntiScoreEl = document.getElementById('ntiScore');
+    const ntiBucketEl = document.getElementById('ntiBucket');
+    const dealScoreEl = document.getElementById('dealScore');
+    const spinner = document.getElementById('spinner');
+
+    async function fetchRegions() {
+      try {
+        const response = await fetch("/api/regions");
+        const data = await response.json();
+        regionDropdown.innerHTML = "";
+
+        if (data.error) {
+          const errorOption = document.createElement("option");
+          errorOption.textContent = "Error loading regions";
+          regionDropdown.appendChild(errorOption);
+          return;
+        }
+
+        const defaultOption = document.createElement("option");
+        defaultOption.textContent = "Select an address / region...";
+        defaultOption.disabled = true;
+        defaultOption.selected = true;
+        regionDropdown.appendChild(defaultOption);
+
+        data.regions.forEach(region => {
+          const option = document.createElement("option");
+          option.value = region.id;
+          option.textContent = region.name;
+          regionDropdown.appendChild(option);
+        });
+      } catch (err) {
+        console.error("Error fetching regions:", err);
+      }
+    }
+
+    async function fetchScores() {
+      const zip = regionDropdown.value;
+      if (!zip) return alert('Please select a neighborhood');
+
+      spinner.classList.remove('hidden');
+      ntiScoreEl.textContent = '-';
+      dealScoreEl.textContent = '-';
+      ntiBucketEl.textContent = '';
+      document.getElementById('neighborhoodDescription').textContent = 'Loading...';
+      document.getElementById('similarHomes').innerHTML = '';
+
+      try {
+        const [ntiRes, dealRes, trendRes, infoRes] = await Promise.all([
+          fetch(`/api/nti/${zip}`),
+          fetch(`/api/deal-score/${zip}`),
+          fetch(`/api/nti_trend/${zip}`),
+          fetch(`/api/neighborhood/${zip}`)
+        ]);
+
+        const nti = await ntiRes.json();
+        const deal = await dealRes.json();
+        const trend = await trendRes.json();
+        const info = await infoRes.json();
+
+        // NTI
+        ntiScoreEl.textContent = nti.nti_score ?? 'N/A';
+        ntiBucketEl.textContent = nti.nti_bucket ?? '';
+
+        // Deal Score
+        dealScoreEl.textContent = deal.deal_score ?? 'N/A';
+
+        // Neighborhood description
+        document.getElementById('neighborhoodDescription').textContent = info.description ?? 'No info available';
+
+        // Similar homes with bedrooms, bathrooms, sqft
+        const similarHomesDiv = document.getElementById('similarHomes');
+        if (info.similar_homes && info.similar_homes.length > 0) {
+        similarHomesDiv.innerHTML = '';
+        info.similar_homes.forEach(home => {
+            const card = document.createElement('div');
+            card.classList.add('home-card');
+            card.innerHTML = `
+            <img src="https://via.placeholder.com/150" alt="Home Image">
+            <h4>${home.address}</h4>
+            <p>Deal Score: ${home.deal_score}</p>
+            <p>Bedrooms: ${home.bedrooms} | Bathrooms: ${home.bathrooms} | Sq.ft: ${home.sqft}</p>
+            `;
+            similarHomesDiv.appendChild(card);
+        });
+        } else {
+        similarHomesDiv.innerHTML = '<p>No similar homes found.</p>';
+        }
+        // NTI Chart
+        renderChart(trend.trend || []);
+
+      } catch (e) {
+        console.error(e);
+        document.getElementById('neighborhoodDescription').textContent = 'Error loading info';
+      } finally {
+        spinner.classList.add('hidden');
+      }
+    }
+
+    function renderChart(data) {
+      const labels = data.map(d => d.date);
+      const values = data.map(d => +d.nti_score.toFixed(2));
+
+      const ctx = document.getElementById("ntiChart").getContext("2d");
+      if (window.ntiChartInstance) window.ntiChartInstance.destroy();
+
+      window.ntiChartInstance = new Chart(ctx, {
+        type: "line",
+        data: {
+          labels: labels,
+          datasets: [{
+            label: "Neighborhood Trend Index (NTI)",
+            data: values,
+            borderWidth: 3,
+            pointRadius: 4,
+            tension: 0.4,
+            fill: false,
+            borderColor: "blue"
+          }]
+        },
+        options: {
+          responsive: true,
+          scales: {
+            y: { min: -100, max: 100, title: { display: true, text: "NTI Score" } },
+            x: { title: { display: true, text: "Quarter" } }
+          },
+          plugins: { legend: { display: true } }
+        },
+        plugins: [{
+          id: "ntigradient",
+          beforeDraw(chart) {
+            const { ctx, chartArea: { top, bottom }, scales: { y } } = chart;
+            const zeroPixel = y.getPixelForValue(0);
+            const zeroRatio = (zeroPixel - top) / (bottom - top);
+            const gradient = ctx.createLinearGradient(0, top, 0, bottom);
+            gradient.addColorStop(0, "blue");
+            gradient.addColorStop(zeroRatio, "blue");
+            gradient.addColorStop(zeroRatio, "red");
+            gradient.addColorStop(1, "red");
+            chart.data.datasets[0].borderColor = gradient;
+          }
+        }]
+      });
+    }
+
+    document.getElementById('getScores').addEventListener('click', fetchScores);
+    fetchRegions();
+  </script>
+</body>
+</html>
